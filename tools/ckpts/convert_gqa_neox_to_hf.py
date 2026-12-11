@@ -405,12 +405,22 @@ def reshard_and_split_qkv(
         num_kv_heads = hf_config.num_key_value_heads
         head_dim = hf_config.hidden_size // num_q_heads
 
-        # Split QKV properly
-        q, k, v = torch.split(
-            sharded_qkv,
-            [num_q_heads * head_dim, num_kv_heads * head_dim, num_kv_heads * head_dim],
-            dim=0,
-        )
+        # Split QKV. NeoX stores the fused projection in two layouts.
+        # MHA (num_kv_heads unset or equal to num_attention_heads): rows are
+        # interleaved per head as [q_h, k_h, v_h], see ParallelSelfAttention.forward.
+        # GQA: rows are blocked as [Q | K | V], see ParallelSelfAttention.gqa_project.
+        if num_kv_heads == num_q_heads:
+            qkv = sharded_qkv.view(num_q_heads, 3, head_dim, *sharded_qkv.shape[1:])
+            q, k, v = [
+                qkv[:, i].reshape(num_q_heads * head_dim, *sharded_qkv.shape[1:])
+                for i in range(3)
+            ]
+        else:
+            q, k, v = torch.split(
+                sharded_qkv,
+                [num_q_heads * head_dim, num_kv_heads * head_dim, num_kv_heads * head_dim],
+                dim=0,
+            )
 
         # Reshape Q to [hidden_size, hidden_size]
         # q = q.view(num_q_heads, head_dim, hf_config.hidden_size).reshape(hf_config.hidden_size, hf_config.hidden_size)
